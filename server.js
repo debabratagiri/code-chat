@@ -88,7 +88,7 @@ io.on('connection', (socket) => {
     room.history.push(msg);
     if (room.history.length > 200) room.history.shift(); // limit history
 
-    socket.to(code).emit('chat-message', msg);
+    io.to(code).emit('chat-message', msg);
     callback?.({ success: true, message: msg });
   });
 
