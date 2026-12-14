@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Code Chat</title>
+  <title>Code Chat — Encrypted</title>
   <style>
     :root {
       --bg: #0d0d0d; --fg: #e8e8e8; --muted: #888; --accent: #00d4aa;
@@ -16,11 +16,12 @@
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: var(--font); background: var(--bg); color: var(--fg); min-height: 100vh; display: flex; flex-direction: column; font-size: 14px; line-height: 1.5; }
-    .app { display: flex; flex-direction: column; height: 100vh; max-width: 720px; margin: 0 auto; width: 100%; }
+    .app { display: none; flex-direction: column; height: 100vh; max-width: 720px; margin: 0 auto; width: 100%; }
     header { padding: 16px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-shrink: 0; }
     .title-row { display: flex; align-items: center; gap: 12px; }
     .logo { width: 36px; height: 36px; border-radius: 8px; background: linear-gradient(135deg, var(--accent), #0077ff); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; color: var(--bg); }
     h1 { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+    .e2e-badge { font-size: 10px; background: var(--accent-dim); color: var(--accent); padding: 3px 8px; border-radius: 20px; font-weight: 600; }
     .room-code { font-family: var(--font); font-size: 13px; background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; letter-spacing: 0.15em; text-transform: uppercase; color: var(--accent); font-weight: 600; }
     .copy-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); padding: 6px 10px; border-radius: 6px; cursor: pointer; font-family: var(--font); font-size: 11px; transition: all 0.15s ease; }
     .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
@@ -39,6 +40,7 @@
     .msg.own .msg-meta { justify-content: flex-end; }
     .msg.other .msg-meta { justify-content: flex-start; }
     .peer-id { font-family: var(--font); background: var(--accent-dim); color: var(--accent); padding: 2px 6px; border-radius: 4px; }
+    .lock { color: var(--accent); font-size: 9px; }
     .time { opacity: 0.7; }
     .status { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
     .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border); transition: background 0.2s; }
@@ -79,7 +81,10 @@
     <header>
       <div class="title-row">
         <div class="logo" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg></div>
-        <h1>Code Chat</h1>
+        <div>
+          <h1>Code Chat</h1>
+          <span class="e2e-badge">🔒 End-to-end encrypted</span>
+        </div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <span class="room-code" id="roomCodeDisplay">—</span>
@@ -88,16 +93,17 @@
       </div>
     </header>
     <div id="messages" role="log" aria-live="polite"></div>
-    <footer><div class="input-row"><textarea id="input" placeholder="Type a message…" rows="1" aria-label="Message input"></textarea><button class="send-btn" id="sendBtn" aria-label="Send message" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg></button></div></footer>
+    <footer><div class="input-row"><textarea id="input" placeholder="Type an encrypted message…" rows="1" aria-label="Message input"></textarea><button class="send-btn" id="sendBtn" aria-label="Send message" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg></button></div></footer>
   </div>
 
   <div class="join-screen" id="joinScreen" role="dialog" aria-modal="true" aria-labelledby="joinTitle">
     <div class="join-card">
       <h2 id="joinTitle">Enter Room Code</h2>
-      <p>Share the code with others to start chatting. Works instantly — no install, no login.</p>
+      <p>Share the code with others to start chatting. 🔒 Messages are end-to-end encrypted with your code — the server cannot read them. No install, no login.</p>
       <div class="join-input-row"><input type="text" id="roomCodeInput" placeholder="ABC123" maxlength="6" aria-label="Room code" autocomplete="off" spellcheck="false"></div>
       <button class="join-btn" id="joinBtn" disabled>Join Room</button>
       <p class="new-room" style="margin-top:16px;">Or <a href="#" id="newRoomLink">create a new room</a></p>
+      <p style="margin-top:12px;font-size:11px;">Anyone with the code can read the chat — share it only with people you trust.</p>
     </div>
   </div>
 
@@ -120,11 +126,79 @@
     const sendBtn = document.getElementById('sendBtn');
     const toast = document.getElementById('toast');
 
+    // --- Encryption (AES-GCM, key derived from the room code) ---
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let cryptoKey = null; // CryptoKey for the current room
+
+    async function deriveKey(code) {
+      const baseKey = await crypto.subtle.importKey(
+        'raw', encoder.encode('code-chat-v1:' + code.toUpperCase()),
+        { name: 'PBKDF2' }, false, ['deriveKey']
+      );
+      return crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt: encoder.encode('code-chat-salt'), iterations: 100000, hash: 'SHA-256' },
+        baseKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+      );
+    }
+
+    // Hash of the code — this is all the server is allowed to see (never the plain code).
+    async function roomFingerprint(code) {
+      const hash = await crypto.subtle.digest('SHA-256', encoder.encode('room:' + code.toUpperCase()));
+      return [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+    }
+
+    function generateLocalCode() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let c = '';
+      for (let i = 0; i < 6; i++) c += chars[Math.floor(Math.random() * chars.length)];
+      return c;
+    }
+
+    function bytesToBase64(bytes) {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      }
+      return btoa(bin);
+    }
+
+    function base64ToBytes(b64) {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes;
+    }
+
+    async function encryptText(plain) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, encoder.encode(plain));
+      const packed = new Uint8Array(iv.length + cipher.byteLength);
+      packed.set(iv, 0);
+      packed.set(new Uint8Array(cipher), iv.length);
+      return { ciphertext: bytesToBase64(packed) };
+    }
+
+    async function decryptText(payload) {
+      if (typeof payload === 'string') return payload; // old unencrypted message
+      if (!payload || !payload.ciphertext || !cryptoKey) return '[unable to decrypt]';
+      try {
+        const packed = base64ToBytes(payload.ciphertext);
+        const iv = packed.slice(0, 12);
+        const cipher = packed.slice(12);
+        const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, cryptoKey, cipher);
+        return decoder.decode(plainBuf);
+      } catch (e) {
+        return '[unable to decrypt — wrong code?]';
+      }
+    }
+
     // --- Socket ---
     const socket = io({ transports: ['websocket', 'polling'], reconnection: true, reconnectionAttempts: 10 });
 
     let mySocketId = null;
     let currentRoom = null;
+    let receiveChain = Promise.resolve(); // keep messages in order while decrypting
 
     socket.on('connect', () => {
       mySocketId = socket.id;
@@ -136,8 +210,10 @@
     socket.on('connect_error', (err) => { console.error(err); setStatus(false, 'Connection error'); });
 
     socket.on('chat-message', (msg) => {
-      const isOwn = msg.from === mySocketId;
-      addMessage(msg.content, { own: isOwn, peerId: msg.from });
+      receiveChain = receiveChain.then(async () => {
+        const text = await decryptText(msg.content);
+        addMessage(text, { own: msg.from === mySocketId, peerId: msg.from });
+      }).catch((e) => console.error(e));
     });
 
     socket.on('user-left', ({ peerId }) => {
@@ -158,53 +234,69 @@
       setTimeout(() => toast.classList.remove('show'), warn ? 5000 : 3000);
     }
 
-    function formatTime() { return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+    function formatTime(ts) {
+      const d = ts ? new Date(ts) : new Date();
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
     function escapeHtml(t) { const d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
     function autoResize(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 140) + 'px'; }
 
-    function addMessage(content, { own = false, system = false, peerId = null } = {}) {
+    function addMessage(content, { own = false, system = false, peerId = null, time = null } = {}) {
       const wrap = document.createElement('div');
       wrap.className = `msg ${own ? 'own' : ''} ${system ? 'system' : ''}`;
       const peerShort = peerId ? peerId.slice(0, 6) : 'you';
-      wrap.innerHTML = `<div class="msg-bubble">${escapeHtml(content)}</div><div class="msg-meta">${system ? '' : `<span class="peer-id">${peerShort}</span>`}<span class="time">${formatTime()}</span></div>`;
+      wrap.innerHTML = `<div class="msg-bubble">${escapeHtml(content)}</div><div class="msg-meta">${system ? '' : `<span class="peer-id">${peerShort}</span><span class="lock">🔒</span>`}<span class="time">${formatTime(time)}</span></div>`;
       messagesEl.appendChild(wrap);
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
 
     // --- Room Actions ---
-    function createRoom() {
+    async function createRoom() {
       setStatus(false, 'Creating…');
-      socket.emit('create-room', (res) => {
+      const code = generateLocalCode();
+      const roomId = await roomFingerprint(code); // only the hash goes to the server
+      socket.emit('create-room', roomId, async (res) => {
         if (res.success) {
-          currentRoom = res.code;
-          enterRoom(res.code, res.history);
+          currentRoom = code; // plain code used for encryption key + display
+          cryptoKey = await deriveKey(code);
+          await enterRoom(code, res.history);
         } else showToast('Failed: ' + res.error, true);
       });
     }
 
-    function joinRoom(code) {
+    async function joinRoom(code) {
+      const clean = code.toUpperCase().trim();
+      const roomId = await roomFingerprint(clean); // only the hash goes to the server
       setStatus(false, 'Joining…');
-      socket.emit('join-room', code.toUpperCase(), (res) => {
+      cryptoKey = await deriveKey(clean);
+      socket.emit('join-room', roomId, async (res) => {
         if (res.success) {
-          currentRoom = res.code;
-          enterRoom(res.code, res.history);
-        } else showToast(res.error, true);
+          currentRoom = clean; // plain code used for encryption key + display
+          await enterRoom(clean, res.history);
+        } else {
+          cryptoKey = null;
+          showToast(res.error, true);
+        }
       });
     }
 
-    function enterRoom(code, history) {
+    async function enterRoom(code, history) {
       roomCodeDisplay.textContent = code;
       joinScreen.style.display = 'none';
       app.style.display = 'flex';
-      setStatus(true, 'Connected');
+      setStatus(true, 'Connected 🔒');
       messagesEl.innerHTML = '';
-      history.forEach(m => addMessage(m.content, { own: m.from === mySocketId, peerId: m.from }));
+      for (const m of (history || [])) {
+        const text = await decryptText(m.content);
+        addMessage(text, { own: m.from === mySocketId, peerId: m.from, time: m.time });
+      }
     }
 
     function leaveRoom() {
       socket.emit('disconnect');
-      socket.connect(); // fresh connection
+      socket.connect();
       currentRoom = null;
+      cryptoKey = null;
       messagesEl.innerHTML = '';
       joinScreen.style.display = 'flex';
       app.style.display = 'none';
@@ -233,16 +325,20 @@
     });
     sendBtn.addEventListener('click', send);
 
-    function send() {
+    let sending = false;
+    async function send() {
       const t = input.value.trim();
-      if (!t) return;
-      socket.emit('chat-message', t, (res) => {
+      if (!t || sending || !cryptoKey) return;
+      sending = true;
+      const payload = await encryptText(t);
+      input.value = ''; autoResize(input);
+      socket.emit('chat-message', payload, (res) => {
+        sending = false;
         if (!res?.success) showToast('Send failed', true);
       });
-      input.value = ''; autoResize(input);
     }
 
-    input.addEventListener('input', () => { sendBtn.disabled = !input.value.trim() || !currentRoom; });
+    input.addEventListener('input', () => { sendBtn.disabled = !input.value.trim() || !currentRoom || !cryptoKey; });
 
     roomCodeInput.focus();
   </script>

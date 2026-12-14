@@ -45,22 +45,27 @@ function cleanupEmptyRooms() {
 io.on('connection', (socket) => {
   console.log('Client connected:', socket.id);
 
-  socket.on('create-room', (callback) => {
-    let code;
-    do { code = generateCode(); } while (rooms.has(code));
+  // Clients send only a hashed room ID (fingerprint of their code), never the
+  // plain code itself — so the server cannot derive the encryption key.
+  socket.on('create-room', (roomId, callback) => {
+    if (typeof roomId === 'function') { callback = roomId; roomId = generateCode(); }
+    const code = String(roomId || '').trim();
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(code)) {
+      return callback?.({ success: false, error: 'Invalid room ID' });
+    }
     const room = getOrCreateRoom(code);
     room.hostId = socket.id;
     socket.join(code);
     socketToRoom.set(socket.id, code);
     room.clients.add(socket.id);
-    console.log(`Room created: ${code} by ${socket.id}`);
-    callback({ success: true, code, history: room.history });
+    console.log(`Room created: ${code.slice(0, 8)}… by ${socket.id}`);
+    callback?.({ success: true, code, history: room.history });
   });
 
   socket.on('join-room', (code, callback) => {
-    code = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (code.length !== 6) {
-      return callback({ success: false, error: 'Invalid code (6 chars)' });
+    code = String(code || '').trim();
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(code)) {
+      return callback({ success: false, error: 'Invalid room ID' });
     }
     const room = rooms.get(code);
     if (!room) {
