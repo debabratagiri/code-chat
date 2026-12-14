@@ -18,6 +18,59 @@ app.use((req, res, next) => {
 app.use(cors());
 app.use(express.static(path.join(__dirname, 'public')));
 
+// ==================== COUNTRY BLOCKING CONFIG ====================
+// Add ISO-2 country codes you want to BLOCK from accessing this chat.
+// Example: ['IR','KP','SY','BY'] blocks Iran, North Korea, Syria, Belarus.
+const BLOCKED_COUNTRIES = [];
+
+// Rate limiting: max messages per IP per minute
+const MSG_RATE_LIMIT = 60; // messages per minute per IP
+const msgCounts = new Map(); // ip -> { count, resetAt }
+
+// Country lookup cache (IP -> {country, countryCode})
+const countryCache = new Map(); // ip -> {country, code, expiry}
+
+function getClientIP(socket) {
+  return socket.handshake.address || socket.client.conn.remoteAddress || 'unknown';
+}
+
+async function lookupCountry(ip) {
+  if (ip === 'unknown' || ip === '127.0.0.1' || ip === '::1' || ip.startsWith('::ffff:127')) {
+    return { country: 'Localhost', code: 'XX' };
+  }
+  const cached = countryCache.get(ip);
+  if (cached && cached.expiry > Date.now()) return cached;
+  try {
+    const res = await fetch(`http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,countryCode,message`);
+    const data = await res.json();
+    if (data.status === 'success') {
+      const result = { country: data.country, code: data.countryCode, expiry: Date.now() + 24 * 60 * 60 * 1000 };
+      countryCache.set(ip, result);
+      return result;
+    }
+  } catch (e) {
+    // silent fallback — don't block on lookup failure
+  }
+  return { country: 'Unknown', code: '??' };
+}
+
+function isBlockedCountry(code) {
+  return BLOCKED_COUNTRIES.includes(code);
+}
+
+function checkRateLimit(ip) {
+  const now = Date.now();
+  const entry = msgCounts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    msgCounts.set(ip, { count: 1, resetAt: now + 60 * 1000 });
+    return true;
+  }
+  if (entry.count >= MSG_RATE_LIMIT) return false;
+  entry.count++;
+  return true;
+}
+// ==================================================================
+
 // In-memory room state (simple, no DB needed)
 const rooms = new Map(); // code -> { hostId, clients: Set<socketId>, history: Message[] }
 const socketToRoom = new Map(); // socketId -> roomCode
@@ -41,6 +94,15 @@ function cleanupEmptyRooms() {
     if (room.clients.size === 0) rooms.delete(code);
   }
 }
+
+io.use(async (socket, next) => {
+  const ip = getClientIP(socket);
+  const info = await lookupCountry(ip);
+  if (isBlockedCountry(info.code)) {
+    return next(new Error(`Access denied from ${info.country} (${info.code})`));
+  }
+  next();
+});
 
 io.on('connection', (socket) => {
   console.log('Client connected:', socket.id);
@@ -79,6 +141,10 @@ io.on('connection', (socket) => {
   });
 
   socket.on('chat-message', (content, callback) => {
+    const ip = getClientIP(socket);
+    if (!checkRateLimit(ip)) {
+      return callback?.({ success: false, error: 'Rate limit exceeded. Please slow down.' });
+    }
     const code = socketToRoom.get(socket.id);
     if (!code) return callback?.({ success: false, error: 'Not in a room' });
     const room = rooms.get(code);
